@@ -75,7 +75,7 @@ function _linear_extension_scale_factors_core(
 )::Float64
     target_C_cover_t = @view C_cover_t[:, 1:(end - 1)]
     total_cover::Float64 = sum(target_C_cover_t)
-    non_target_total_cover = sum(C_cover_t[:, end])
+    non_target_total_cover = sum(@view(C_cover_t[:, end]))
 
     projected_cover::Float64 = 0.0
     a_acc::Float64 = 0.0
