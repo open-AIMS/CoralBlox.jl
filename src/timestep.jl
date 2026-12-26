@@ -54,6 +54,38 @@ function Base.show(io::IO, mime::MIME"text/plain", sc::SizeClass)::Nothing
     return nothing
 end
 
+"""
+    _segments(cb::CircularBuffer)
+
+Physical index ranges into `cb.buffer` that hold the logical elements of `cb`, in logical
+order: the first runs from `cb.first` to the end of the backing vector, the second is the
+wrapped part at the start of it (empty unless the buffer wraps). Iterating them directly
+avoids the modular index arithmetic of `CircularBuffer`'s `getindex` and lets elementwise
+loops vectorise, without changing the order in which elements are visited.
+
+# Example
+
+For a `CircularBuffer` with `capacity = 5`, `first = 4` and `length = 4`, the logical
+elements `cb[1:4]` live at physical positions `4, 5, 1, 2` of `cb.buffer`, so
+
+    _segments(cb) == (4:5, 1:2)
+
+Looping over the first range and then the second visits `cb[1], cb[2], cb[3], cb[4]`. When
+the buffer does not wrap the second range is empty (`1:0`).
+
+Use it only for loops that touch `cb.buffer` directly. Buffers of one size class
+(`block_lower_bounds`, `block_upper_bounds`, `block_densities`) are always pushed and
+popped together, but each has its own `first`, so call `_segments` on every buffer you
+index rather than reusing one buffer's ranges for another.
+"""
+@inline function _segments(cb::CircularBuffer)
+    f = cb.first
+    len = cb.length
+    last1 = min(f + len - 1, cb.capacity)
+    n2 = len - (last1 - f + 1)
+    return f:last1, 1:n2
+end
+
 mutable struct TerminalClass
     lower_bound::Float64
     upper_bound::Float64
@@ -198,8 +230,17 @@ function apply_mortality!(
     return nothing
 end
 function apply_mortality!(size_class::SizeClass, survival_rate::Float64)::Nothing
-    @inbounds for i ∈ eachindex(size_class.block_densities)
-        size_class.block_densities[i] *= survival_rate
+    # x * 1.0 === x for every Float64 (including NaN, Inf and -0.0), so this is exact
+    survival_rate == 1.0 && return nothing
+
+    cb = size_class.block_densities
+    buf = cb.buffer
+    r1, r2 = _segments(cb)
+    @inbounds @simd for i ∈ r1
+        buf[i] *= survival_rate
+    end
+    @inbounds @simd for i ∈ r2
+        buf[i] *= survival_rate
     end
 
     return nothing
@@ -218,19 +259,36 @@ function _apply_internal_growth!(
     return nothing
 end
 function _apply_internal_growth!(size_class::SizeClass, growth_rate::Float64)::Nothing
-    # Apply growth directly to underlying buffer
-    @inbounds for i ∈ eachindex(size_class.block_lower_bounds)
-        size_class.block_lower_bounds[i] += growth_rate
-        size_class.block_upper_bounds[i] += growth_rate
+    lbs = size_class.block_lower_bounds
+    ubs = size_class.block_upper_bounds
+    lbuf = lbs.buffer
+    ubuf = ubs.buffer
+
+    l1, l2 = _segments(lbs)
+    @inbounds @simd for i ∈ l1
+        lbuf[i] += growth_rate
+    end
+    @inbounds @simd for i ∈ l2
+        lbuf[i] += growth_rate
     end
 
-    # Grow upper bounds and clamp bounds by upper bound of size class
+    u1, u2 = _segments(ubs)
+    @inbounds @simd for i ∈ u1
+        ubuf[i] += growth_rate
+    end
+    @inbounds @simd for i ∈ u2
+        ubuf[i] += growth_rate
+    end
+
+    # Cap the leading blocks that reach the class ceiling (sorted by upper bound)
     class_upper_bound::Float64 = size_class.upper_bound
-    for block_idx ∈ 1:n_blocks(size_class)
-        if size_class.block_upper_bounds[block_idx] < class_upper_bound
-            break
-        end
-        size_class.block_upper_bounds[block_idx] = class_upper_bound
+    @inbounds for i ∈ u1
+        ubuf[i] < class_upper_bound && return nothing
+        ubuf[i] = class_upper_bound
+    end
+    @inbounds for i ∈ u2
+        ubuf[i] < class_upper_bound && return nothing
+        ubuf[i] = class_upper_bound
     end
 
     return nothing

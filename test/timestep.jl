@@ -10,7 +10,8 @@ using CoralBlox:
     transfer_blocks!,
     merge_transfer!,
     add_block!,
-    _n_migrating
+    _n_migrating,
+    apply_mortality!
 
 @testset "crossedge_displacement" begin
     adj_growth::Float64 = 0.0
@@ -469,4 +470,52 @@ end
     terminal_none::TerminalClass = TerminalClass(5.0, 10.0, 0.0)
     transfer_blocks!(prev, terminal_none, 0.0)
     @test terminal_none.density == 0.0 || "No blocks should migrate"
+end
+
+"""Size class with `n` blocks (descending upper bounds) in rotated (possibly wrapped) buffers."""
+function rotated_size_class(n::Int, capacity::Int, rotate::Int)::SizeClass
+    ubs = sort(round.(rand(n) .* 4 .+ 1; digits=2); rev=true)  # duplicates allowed
+    lbs = ubs .- rand(n)
+    dens = rand(n)
+    return SizeClass(
+        0.0, 5.0,
+        rotated_sorted_cb(lbs, capacity, rotate),
+        rotated_sorted_cb(ubs, capacity, rotate),
+        rotated_sorted_cb(dens, capacity, rotate),
+        zeros(capacity)
+    )
+end
+
+bits(cb) = reinterpret(UInt64, collect(cb))
+
+@testset "apply_mortality! and _apply_internal_growth! match logical-index loops" begin
+    wrapped_seen = 0
+    for _ ∈ 1:2000
+        capacity = rand(4:40)
+        n = rand(0:capacity)
+        rotate = rand(0:(capacity + 5))
+
+        # Mortality (including the exact no-op rate 1.0)
+        sc = rotated_size_class(n, capacity, rotate)
+        wrapped_seen += (sc.block_densities.first + n - 1 > capacity)
+        for rate ∈ (rand(), 1.0, 0.0, -0.0)
+            expected = collect(sc.block_densities) .* rate
+            apply_mortality!(sc, rate)
+            @test bits(sc.block_densities) == reinterpret(UInt64, expected)
+        end
+
+        # Internal growth, including capping at the class ceiling
+        sc = rotated_size_class(n, capacity, rotate)
+        rate = rand() * 2
+        exp_lb = collect(sc.block_lower_bounds) .+ rate
+        exp_ub = collect(sc.block_upper_bounds) .+ rate
+        for i ∈ eachindex(exp_ub)
+            exp_ub[i] < sc.upper_bound && break
+            exp_ub[i] = sc.upper_bound
+        end
+        _apply_internal_growth!(sc, rate)
+        @test bits(sc.block_lower_bounds) == reinterpret(UInt64, exp_lb)
+        @test bits(sc.block_upper_bounds) == reinterpret(UInt64, exp_ub)
+    end
+    @test wrapped_seen > 100 || "Test data should exercise the wrap-around case"
 end
