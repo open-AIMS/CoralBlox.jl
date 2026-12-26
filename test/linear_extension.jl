@@ -38,7 +38,7 @@ function mock_C_cover_t(
     )
 end
 
-@testset "Adjutesd linear extension" begin
+@testset "Adjusted linear extension" begin
     n_functional_groups = 5
     n_size_classes = 7
     n_bins = n_size_classes + 1
