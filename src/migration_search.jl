@@ -35,13 +35,24 @@ out even: both cut the cutoff-search cost ~25-30% and `transfer_blocks!` ~15% ve
 blocks migrate; here `moving_bound` sits just below the class ceiling so `n` is typically
 1-3, and a couple of sequential, prefetchable reads with an early break match it. The
 linear scan was chosen for being simpler and obviously correct at equal performance.
+
+The scan reads the backing vector of the `CircularBuffer` directly through `_segments`
+(at most two contiguous ranges, see `timestep.jl`) rather than through `getindex`, which
+removes the modular index arithmetic from every probe. The blocks are visited in the same
+order, so the result is unchanged.
 """
 function _n_migrating(
     block_upper_bounds::CircularBuffer{Float64}, moving_bound::Float64
 )::Int64
+    buf = block_upper_bounds.buffer
+    r1, r2 = _segments(block_upper_bounds)
     n::Int64 = 0
-    @inbounds for i ∈ 1:length(block_upper_bounds)
-        isless(moving_bound, block_upper_bounds[i]) || break
+    @inbounds for i ∈ r1
+        isless(moving_bound, buf[i]) || return n
+        n += 1
+    end
+    @inbounds for i ∈ r2
+        isless(moving_bound, buf[i]) || return n
         n += 1
     end
     return n
