@@ -12,3 +12,6 @@ jobs:
       - uses: MilesCranmer/AirspeedVelocity.jl@action-v1
         with:
           julia-version: '1'
+          # Freeze the benchmark script from the PR head. The action defaults to the
+          # default branch, which fails for PRs that add or change benchmarks.
+          bench-on: ${{ github.event.pull_request.head.sha }}
